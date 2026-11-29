@@ -1,0 +1,134 @@
+name: Android Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test, build and validate debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.9'
+          cache-read-only: false
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Ensure Gradle wrapper jar
+        run: |
+          set -euo pipefail
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            gradle wrapper --gradle-version 8.9 --distribution-type bin
+          fi
+
+      - name: Install required Android SDK packages
+        run: |
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --console=plain
+
+      - name: Assemble debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace --console=plain
+
+      - name: Publish APK as Nigutu-debug.apk
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Nigutu-debug.apk
+
+      - name: Validate APK
+        run: |
+          set -euo pipefail
+          APK=dist/Nigutu-debug.apk
+          test -s "$APK" || { echo "APK is missing or empty"; exit 1; }
+          unzip -t "$APK" > /dev/null || { echo "APK archive is not valid"; exit 1; }
+          echo "APK size: $(du -h "$APK" | cut -f1)"
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+          BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+          echo "$BADGING" | head -5
+          echo "$BADGING" | grep -q "package: name='com.nigutu.app'" \
+            || { echo "Unexpected package id"; exit 1; }
+          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nigutu-debug-apk
+          path: dist/Nigutu-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Generate build metadata
+        id: meta
+        run: |
+          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u '+%Y-%m-%d %H:%M UTC')" >> "$GITHUB_OUTPUT"
+          echo "size=$(du -h dist/Nigutu-debug.apk | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish prerelease
+        # Releases are only created from trusted pushes to main or a manual run.
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        permissions:
+          contents: write
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v0.1.0-debug.${{ github.run_number }}.${{ github.run_attempt }}"
+          cat > notes.md <<EOF
+          ## Nigutu Debug Build
+
+          - **Nigutu version:** 0.1.0 (versionCode 1)
+          - **Commit:** \`${{ steps.meta.outputs.sha }}\`
+          - **Build date:** ${{ steps.meta.outputs.date }}
+          - **Build variant:** debug (debug-signed)
+          - **APK size:** ${{ steps.meta.outputs.size }}
+          - **Package id:** \`com.nigutu.app\`
+          - **Tests:** \`./gradlew :app:testDebugUnitTest\` passed in this workflow run
+
+          ### Installation
+          1. Download \`Nigutu-debug.apk\` below.
+          2. On your Android device, allow installation from unknown sources for your browser/file manager.
+          3. Open the downloaded APK and install it.
+          4. Grant the audio permission when Nigutu asks for it, then your local library is scanned.
+
+          ### Known limitations
+          - Debug build: not intended for production distribution.
+          - Local library playback only. Online/streaming providers are architecture stubs and need licensed APIs/credentials to work.
+          - Home-screen widget, Chromecast, Android Auto and podcast providers are not implemented yet.
+          - No instrumented/UI test run happens in CI (no emulator in this workflow).
+          EOF
+          gh release create "$TAG" dist/Nigutu-debug.apk \
+            --title "Nigutu Debug Build" \
+            --notes-file notes.md \
+            --prerelease \
+            --target "${{ github.sha }}"
