@@ -37,7 +37,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.9'
-          cache-read-only: false
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
@@ -87,48 +86,56 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Generate build metadata
-        id: meta
-        run: |
-          echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-          echo "date=$(date -u '+%Y-%m-%d %H:%M UTC')" >> "$GITHUB_OUTPUT"
-          echo "size=$(du -h dist/Nigutu-debug.apk | cut -f1)" >> "$GITHUB_OUTPUT"
+  release:
+    name: Publish prerelease
+    needs: build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
 
-      - name: Publish prerelease
-        # Releases are only created from trusted pushes to main or a manual run.
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        permissions:
-          contents: write
+    steps:
+      - name: Download debug APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Nigutu-debug-apk
+          path: dist
+
+      - name: Create prerelease with Nigutu-debug.apk
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          TAG="v0.1.0-debug.${{ github.run_number }}.${{ github.run_attempt }}"
-          cat > notes.md <<EOF
-          ## Nigutu Debug Build
-
-          - **Nigutu version:** 0.1.0 (versionCode 1)
-          - **Commit:** \`${{ steps.meta.outputs.sha }}\`
-          - **Build date:** ${{ steps.meta.outputs.date }}
-          - **Build variant:** debug (debug-signed)
-          - **APK size:** ${{ steps.meta.outputs.size }}
-          - **Package id:** \`com.nigutu.app\`
-          - **Tests:** \`./gradlew :app:testDebugUnitTest\` passed in this workflow run
-
-          ### Installation
-          1. Download \`Nigutu-debug.apk\` below.
-          2. On your Android device, allow installation from unknown sources for your browser/file manager.
-          3. Open the downloaded APK and install it.
-          4. Grant the audio permission when Nigutu asks for it, then your local library is scanned.
-
-          ### Known limitations
-          - Debug build: not intended for production distribution.
-          - Local library playback only. Online/streaming providers are architecture stubs and need licensed APIs/credentials to work.
-          - Home-screen widget, Chromecast, Android Auto and podcast providers are not implemented yet.
-          - No instrumented/UI test run happens in CI (no emulator in this workflow).
-          EOF
+          TAG="v0.1.0-debug.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
+          SIZE="$(du -h dist/Nigutu-debug.apk | cut -f1)"
+          DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          {
+            echo '## Nigutu Debug Build'
+            echo
+            echo "- **Nigutu version:** 0.1.0 (versionCode 1)"
+            echo "- **Commit:** ${GITHUB_SHA}"
+            echo "- **Build date:** ${DATE}"
+            echo '- **Build variant:** debug (debug-signed)'
+            echo "- **APK size:** ${SIZE}"
+            echo '- **Package id:** com.nigutu.app'
+            echo '- **Test status:** unit tests passed in this workflow run'
+            echo
+            echo '### Installation'
+            echo '1. Download `Nigutu-debug.apk` below.'
+            echo '2. Allow installation from unknown sources for your browser or file manager.'
+            echo '3. Open the downloaded APK and install it.'
+            echo '4. Grant the audio permission when Nigutu asks, then your local library is scanned.'
+            echo
+            echo '### Known limitations'
+            echo '- Debug build: not intended for production distribution.'
+            echo '- Local library playback only; online/streaming providers are architecture stubs and need licensed APIs.'
+            echo '- Home-screen widget, Chromecast, Android Auto and podcast providers are not implemented.'
+            echo '- CI runs unit tests only (no emulator), so instrumented UI tests are not part of this build.'
+          } > notes.md
           gh release create "$TAG" dist/Nigutu-debug.apk \
             --title "Nigutu Debug Build" \
             --notes-file notes.md \
             --prerelease \
-            --target "${{ github.sha }}"
+            --target "$GITHUB_SHA"
