@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="nigutu_background">#FF08080A</color>
+    <color name="nigutu_surface">#FF14141A</color>
+    <color name="nigutu_accent">#FFB49CFF</color>
+    <color name="ic_launcher_background">#FF0E0E12</color>
+</resources>
