@@ -14,9 +14,6 @@ concurrency:
 permissions:
   contents: read
 
-env:
-  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx3g -Dorg.gradle.daemon=false
-
 jobs:
   build:
     name: Test, build and validate debug APK
@@ -41,9 +38,14 @@ jobs:
       - name: Install required Android SDK packages
         run: |
           set -euo pipefail
-          echo "ANDROID_HOME=${ANDROID_HOME}"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          SDKMANAGER="$(find "${ANDROID_HOME}" -maxdepth 5 -type f -name sdkmanager 2>/dev/null | head -n1 || true)"
+          echo "sdkmanager: ${SDKMANAGER:-not found}"
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+          fi
+          echo "platforms:"; ls "${ANDROID_HOME}/platforms" || true
+          echo "build-tools:"; ls "${ANDROID_HOME}/build-tools" || true
 
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
@@ -74,12 +76,13 @@ jobs:
           test -s "$APK" || { echo "APK is missing or empty"; exit 1; }
           unzip -t "$APK" > /dev/null || { echo "APK archive is not valid"; exit 1; }
           echo "APK size: $(du -h "$APK" | cut -f1)"
-          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
-          BADGING="$("$BUILD_TOOLS/aapt2" dump badging "$APK")"
+          BUILD_TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/*/ | sort -V | tail -n1)"
+          echo "Using build tools: $BUILD_TOOLS"
+          BADGING="$("${BUILD_TOOLS}aapt2" dump badging "$APK")"
           echo "$BADGING" | head -5
           echo "$BADGING" | grep -q "package: name='com.nigutu.app'" \
             || { echo "Unexpected package id"; exit 1; }
-          "$BUILD_TOOLS/apksigner" verify --print-certs "$APK"
+          "${BUILD_TOOLS}apksigner" verify --print-certs "$APK"
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
